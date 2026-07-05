@@ -1,0 +1,5 @@
+*.exe
+*.obj
+*.pdb
+lg-switch-config.ini
+*_out.txt
