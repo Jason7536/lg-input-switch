@@ -67,6 +67,23 @@ dp=0xD0,Ctrl+Alt+F3
 usbc=0xD2,Ctrl+Alt+F4
 ```
 
+### Multiple monitors
+
+Each binding key can be prefixed with a display index (`N.name`) to target a
+specific external monitor when more than one is connected. Use the tray
+menu's "List displays" (or `switch.exe --list`) to see which index is which,
+then give each monitor's inputs their own hotkeys:
+
+```ini
+0.hdmi1=0x90,Ctrl+Alt+F1
+0.hdmi2=0x91,Ctrl+Alt+F2
+1.hdmi1=0x90,Ctrl+Alt+F5
+1.hdmi2=0x91,Ctrl+Alt+F6
+```
+
+Keys without a `N.` prefix default to display index `0`, so existing
+single-monitor configs keep working unchanged.
+
 Edit it (tray menu -> "Edit config file...") and click "Reload config" to
 apply changes without restarting.
 

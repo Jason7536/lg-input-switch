@@ -139,8 +139,8 @@ class TrayApp : Form
     NotifyIcon trayIcon;
     ContextMenuStrip menu;
 
-    // input name -> (VCP value, hotkey string, hotkey id)
-    class InputBinding { public byte Value; public string Hotkey; public int HotkeyId; }
+    // config key -> (VCP value, hotkey string, hotkey id, which external display this targets)
+    class InputBinding { public byte Value; public string Hotkey; public int HotkeyId; public int DisplayIndex; public string Label; }
     Dictionary<string, InputBinding> bindings = new Dictionary<string, InputBinding>(StringComparer.OrdinalIgnoreCase);
     string configPath;
     int nextHotkeyId = 1;
@@ -181,7 +181,12 @@ class TrayApp : Form
         {
             using (var w = new StreamWriter(configPath))
             {
-                w.WriteLine("; LG input switch config. name=hexvalue,hotkey (hotkey optional, e.g. Ctrl+Alt+F1)");
+                w.WriteLine("; LG input switch config. key=hexvalue,hotkey (hotkey optional, e.g. Ctrl+Alt+F1)");
+                w.WriteLine("; key is just a name (hdmi1, dp, ...) for a single monitor.");
+                w.WriteLine("; With multiple monitors connected, prefix the key with the display index from");
+                w.WriteLine("; 'switch.exe --list' or the tray menu's 'List displays', e.g.:");
+                w.WriteLine(";   0.hdmi1=0x90,Ctrl+Alt+F1");
+                w.WriteLine(";   1.hdmi1=0x90,Ctrl+Alt+F5");
                 foreach (var d in Defaults)
                     w.WriteLine(d.Name + "=0x" + d.Value.ToString("X2") + "," + d.Hotkey);
             }
@@ -193,7 +198,7 @@ class TrayApp : Form
             if (trimmed.Length == 0 || trimmed.StartsWith(";") || trimmed.StartsWith("#")) continue;
             int eq = trimmed.IndexOf('=');
             if (eq < 0) continue;
-            string name = trimmed.Substring(0, eq).Trim();
+            string key = trimmed.Substring(0, eq).Trim();
             string rest = trimmed.Substring(eq + 1).Trim();
             string[] parts = rest.Split(',');
             byte value;
@@ -201,7 +206,21 @@ class TrayApp : Form
             if (valStr.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) valStr = valStr.Substring(2);
             if (!byte.TryParse(valStr, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out value)) continue;
             string hotkey = parts.Length > 1 ? parts[1].Trim() : "";
-            bindings[name] = new InputBinding { Value = value, Hotkey = hotkey, HotkeyId = 0 };
+
+            int displayIndex = 0;
+            string label = key;
+            int dot = key.IndexOf('.');
+            if (dot > 0)
+            {
+                int parsedIndex;
+                if (int.TryParse(key.Substring(0, dot), out parsedIndex))
+                {
+                    displayIndex = parsedIndex;
+                    label = key.Substring(dot + 1);
+                }
+            }
+
+            bindings[key] = new InputBinding { Value = value, Hotkey = hotkey, HotkeyId = 0, DisplayIndex = displayIndex, Label = label };
         }
     }
 
@@ -261,15 +280,20 @@ class TrayApp : Form
 
     static byte Checksum(params byte[] bytes) { byte c = 0; foreach (var b in bytes) c ^= b; return c; }
 
-    void SwitchInput(string name)
+    void SwitchInput(string key)
     {
         InputBinding b;
-        if (!bindings.TryGetValue(name, out b)) return;
+        if (!bindings.TryGetValue(key, out b)) return;
 
         var displays = EnumerateExternalDisplays();
         if (displays.Count == 0)
         {
             trayIcon.ShowBalloonTip(3000, "LG Input Switch", "No external display found.", ToolTipIcon.Warning);
+            return;
+        }
+        if (b.DisplayIndex >= displays.Count)
+        {
+            trayIcon.ShowBalloonTip(3000, "LG Input Switch", "'" + key + "' targets display " + b.DisplayIndex + " but only " + displays.Count + " external display(s) are attached.", ToolTipIcon.Warning);
             return;
         }
 
@@ -284,38 +308,44 @@ class TrayApp : Form
         args.Data = new byte[128];
         args.Data[0] = len; args.Data[1] = opcode; args.Data[2] = vcp; args.Data[3] = hi; args.Data[4] = lo; args.Data[5] = chk;
 
-        int res = ctlI2CAccess(displays[0], ref args);
+        int res = ctlI2CAccess(displays[b.DisplayIndex], ref args);
         if (res != CTL_RESULT_SUCCESS)
         {
-            trayIcon.ShowBalloonTip(3000, "LG Input Switch", "Switch to " + name + " failed: 0x" + res.ToString("X"), ToolTipIcon.Error);
+            trayIcon.ShowBalloonTip(3000, "LG Input Switch", "Switch to " + key + " failed: 0x" + res.ToString("X"), ToolTipIcon.Error);
         }
         else
         {
-            trayIcon.Text = "LG Input Switch (" + name + ")";
+            trayIcon.Text = "LG Input Switch (" + b.Label + " on display " + b.DisplayIndex + ")";
         }
+    }
+
+    void ShowDisplayList()
+    {
+        var displays = EnumerateExternalDisplays();
+        if (displays.Count == 0)
+        {
+            MessageBox.Show("No attached external displays found.", "LG Input Switch");
+            return;
+        }
+        var sb = new System.Text.StringBuilder();
+        for (int i = 0; i < displays.Count; i++)
+        {
+            var eprops = new CtlAdapterDisplayEncoderProperties();
+            eprops.Size = (uint)Marshal.SizeOf(typeof(CtlAdapterDisplayEncoderProperties));
+            eprops.Os_display_encoder_handle = new CtlOsDisplayEncoderIdentifier { raw = new byte[16] };
+            eprops.ReservedFields = new uint[16];
+            ctlGetAdaperDisplayEncoderProperties(displays[i], ref eprops);
+            sb.AppendLine("Display " + i + ": " + TypeName(eprops.Type));
+        }
+        sb.AppendLine();
+        sb.AppendLine("Use these indices as a prefix in lg-switch-config.ini, e.g. \"1.hdmi1=0x90,Ctrl+Alt+F5\"");
+        MessageBox.Show(sb.ToString(), "LG Input Switch - Attached Displays");
     }
 
     void BuildTrayIcon()
     {
         menu = new ContextMenuStrip();
-        foreach (var name in bindings.Keys)
-        {
-            string capturedName = name;
-            var item = new ToolStripMenuItem(name.ToUpperInvariant() + (bindings[name].Hotkey.Length > 0 ? "\t" + bindings[name].Hotkey : ""));
-            item.Click += (s, e) => SwitchInput(capturedName);
-            menu.Items.Add(item);
-        }
-        menu.Items.Add(new ToolStripSeparator());
-        var reload = new ToolStripMenuItem("Reload config");
-        reload.Click += (s, e) => { UnregisterAllHotkeys(); bindings.Clear(); LoadOrCreateConfig(); RebuildMenuItems(); RegisterAllHotkeys(); };
-        menu.Items.Add(reload);
-        var edit = new ToolStripMenuItem("Edit config file...");
-        edit.Click += (s, e) => Process.Start("notepad.exe", configPath);
-        menu.Items.Add(edit);
-        menu.Items.Add(new ToolStripSeparator());
-        var exit = new ToolStripMenuItem("Exit");
-        exit.Click += (s, e) => { UnregisterAllHotkeys(); ctlClose(hAPI); Application.Exit(); };
-        menu.Items.Add(exit);
+        PopulateMenuItems();
 
         trayIcon = new NotifyIcon();
         trayIcon.Icon = SystemIcons.Application;
@@ -328,14 +358,28 @@ class TrayApp : Form
     void RebuildMenuItems()
     {
         menu.Items.Clear();
-        foreach (var name in bindings.Keys)
+        PopulateMenuItems();
+    }
+
+    void PopulateMenuItems()
+    {
+        bool multiDisplay = false;
+        foreach (var b in bindings.Values) if (b.DisplayIndex != 0) { multiDisplay = true; break; }
+
+        foreach (var key in bindings.Keys)
         {
-            string capturedName = name;
-            var item = new ToolStripMenuItem(name.ToUpperInvariant() + (bindings[name].Hotkey.Length > 0 ? "\t" + bindings[name].Hotkey : ""));
-            item.Click += (s, e) => SwitchInput(capturedName);
+            string capturedKey = key;
+            var b = bindings[key];
+            string text = b.Label.ToUpperInvariant() + (multiDisplay ? " (display " + b.DisplayIndex + ")" : "");
+            if (b.Hotkey.Length > 0) text += "\t" + b.Hotkey;
+            var item = new ToolStripMenuItem(text);
+            item.Click += (s, e) => SwitchInput(capturedKey);
             menu.Items.Add(item);
         }
         menu.Items.Add(new ToolStripSeparator());
+        var list = new ToolStripMenuItem("List displays");
+        list.Click += (s, e) => ShowDisplayList();
+        menu.Items.Add(list);
         var reload = new ToolStripMenuItem("Reload config");
         reload.Click += (s, e) => { UnregisterAllHotkeys(); bindings.Clear(); LoadOrCreateConfig(); RebuildMenuItems(); RegisterAllHotkeys(); };
         menu.Items.Add(reload);
