@@ -111,7 +111,7 @@ source `0x51` vs `0x50` behavior.
 
 ## Support
 
-If this saved you the afternoon it cost me to reverse-engineer: <https://github.com/sponsors/Jason7536>
+If this saved you the afternoon it cost me to reverse-engineer, a tip is appreciated: <https://paypal.me/jason7536>
 
 ## License
 
